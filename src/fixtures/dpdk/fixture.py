@@ -4,6 +4,7 @@ Test objectives are authored here; the exact per-iteration ``params``/``reqs`` a
 sourced from a real run via ``real_data.REAL`` (see ``tools/gen_real_data.py``).
 """
 
+import hashlib
 from typing import Any
 
 from core.synthetic_fixture import (
@@ -373,10 +374,91 @@ PERF_CHARTS: tuple[dict[str, Any], ...] = (
 )
 
 
-def perf_measurement(tool: str, side: str, size: int) -> dict[str, Any]:
-    """Synthetic ~line-rate pps/throughput for one frame size at 10 GbE."""
+# Packets per second one core handles while the link is not the limit yet.
+_CORE_PPS = {"Tx": 5.2e6, "Rx": 3.6e6, "FwdRx": 2.4e6, "FwdTx": 2.35e6}
+_CORES_ARGS = ("n_fwd_cores", "n_rx_cores", "n_cores", "n_l2fwd_fwd_cores")
+
+
+def _unit(*parts: Any) -> float:
+    """Deterministic pseudo-random number in [0, 1) for the given identity."""
+    digest = hashlib.md5(
+        "|".join(str(part) for part in parts).encode(), usedforsecurity=False
+    ).digest()
+    return int.from_bytes(digest[:8], "big") / 2**64
+
+
+def _size_token(value: str) -> int:
+    """First integer in a perf size argument (real txpkts can be comma lists)."""
+    head = value.split(",", 1)[0].strip()
+    try:
+        return int(head, 0)
+    except ValueError:
+        return 64
+
+
+def perf_run_factor(
+    spec: dict[str, Any], params: dict[str, str], side: str, ordinal: int
+) -> float:
+    """How the per-core capacity of run ``ordinal`` differs from the nominal one.
+
+    Every run drifts a little, and a few areas move by an amount of their own, so
+    two runs differ where a real pair of builds would: Rx with flow control on,
+    Tx with the larger burst, and forwarding. Run 0 is the nominal one.
+    """
+    if not ordinal:
+        return 1.0
+    factor = 0.985 + 0.03 * _unit(ordinal, spec["name"])
+    if side == "Rx" and params.get("testpmd_command_flow_ctrl_rx") == "on":
+        factor *= 1 - 0.22 * _unit(ordinal, "rx-flow-control")
+    if side == "Tx" and params.get("testpmd_arg_burst") == "64":
+        factor *= 0.94 + 0.2 * _unit(ordinal, "tx-burst-64")
+    if side.startswith("Fwd"):
+        factor *= 0.88 + 0.24 * _unit(ordinal, "fwd", spec["tool"])
+    return factor
+
+
+def perf_pps(
+    spec: dict[str, Any], params: dict[str, str], side: str, ordinal: int = 0
+) -> float:
+    """Synthetic packet rate of one iteration at 10 GbE.
+
+    It is what the cores can process, capped by the line rate of the frame size:
+    series with more cores reach the line rate at smaller frames, and a change of
+    the per-core capacity shows only where the link is not the limit.
+    """
+    size = _size_token(params.get(spec["x_arg"], "0"))
     frame = max(size, 64) + 20  # on-wire bytes incl. preamble + IPG
-    pps = round(10e9 / (8 * frame), 1)
+    ports = 2 if "dual_port" in spec["name"] else 1
+    line_rate = ports * 10e9 / (8 * frame)
+    cores = next((int(params[arg]) for arg in _CORES_ARGS if arg in params), 1)
+    capacity = _CORE_PPS[side] * cores**0.9
+    if ordinal:
+        identity = (ordinal, spec["name"], side, sorted(params.items()))
+        capacity *= perf_run_factor(spec, params, side, ordinal)
+        capacity *= 0.994 + 0.012 * _unit("noise", *identity)
+        line_rate *= 1 - 0.0004 * _unit("link", *identity)
+    return round(min(line_rate, capacity), 1)
+
+
+def perf_skipped(spec: dict[str, Any], params: dict[str, str], ordinal: int) -> bool:
+    """Whether run ``ordinal`` has no measurements for the iteration.
+
+    Every third run gets none for eight Tx queues on two ports, so its report
+    lacks a series the other runs have.
+    """
+    return (
+        ordinal % 3 == 0
+        and spec["name"] == "testpmd_dual_port_txonly"
+        and params.get("testpmd_arg_txq") == "8"
+    )
+
+
+def perf_measurement(
+    spec: dict[str, Any], params: dict[str, str], side: str, ordinal: int = 0
+) -> dict[str, Any]:
+    """Synthetic pps/throughput measurement of one iteration for one Side."""
+    size = _size_token(params.get(spec["x_arg"], "0"))
+    pps = perf_pps(spec, params, side, ordinal)
     mbps = round(pps * size * 8 / 1e6, 1)
 
     def result(rtype: str, value: float, units: str) -> dict[str, Any]:
@@ -397,7 +479,7 @@ def perf_measurement(tool: str, side: str, size: int) -> dict[str, Any]:
     return {
         "type": "measurement",
         "version": 1,
-        "tool": tool,
+        "tool": spec["tool"],
         "keys": {"Side": side},
         "comments": {},
         "results": [result("pps", pps, "pps"), result("throughput", mbps, "Mbps")],
@@ -405,13 +487,13 @@ def perf_measurement(tool: str, side: str, size: int) -> dict[str, Any]:
     }
 
 
-def _size_token(value: str) -> int:
-    """First integer in a perf size argument (real txpkts can be comma lists)."""
-    head = value.split(",", 1)[0].strip()
-    try:
-        return int(head, 0)
-    except ValueError:
-        return 64
+def perf_measurements(
+    spec: dict[str, Any], params: dict[str, str], ordinal: int = 0
+) -> list[dict[str, Any]]:
+    """Measurements of one perf iteration (one per Side) in run ``ordinal``."""
+    if ordinal and perf_skipped(spec, params, ordinal):
+        return []
+    return [perf_measurement(spec, params, side, ordinal) for side in spec["sides"]]
 
 
 def perf_families(spec: dict[str, Any]) -> tuple[TestFamily, ...]:
@@ -419,25 +501,38 @@ def perf_families(spec: dict[str, Any]) -> tuple[TestFamily, ...]:
 
     Parameters and requirements come from the reference run; the measurement
     (pps + throughput per Side) stays synthetic, derived from the iteration's
-    ``x_arg`` size so the DPDK performance report still resolves on real axes.
+    ``x_arg`` size and cores so the DPDK performance report still resolves on
+    real axes. These are the nominal values: ``vary_perf`` gives each run its own.
     """
     families: list[TestFamily] = []
     for iteration in REAL.get(spec["name"], ()):
         params = dict(iteration["params"])
-        size = _size_token(params.get(spec["x_arg"], "0"))
-        measurements = tuple(
-            perf_measurement(spec["tool"], side, size) for side in spec["sides"]
-        )
         families.append(
             TestFamily(
                 spec["name"],
                 spec["objective"],
                 parameters=(params,),
                 requirements=tuple(iteration.get("reqs", ())),
-                measurements=measurements,
+                measurements=tuple(perf_measurements(spec, params)),
             )
         )
     return tuple(families)
+
+
+_PERF_SPECS = {spec["name"]: spec for spec in PERF_CHARTS}
+
+
+def vary_perf(node: dict[str, Any], ordinal: int) -> bool:
+    """Give a perf iteration the measurements of run ``ordinal``.
+
+    Without it every run carries the same numbers and nothing differs between
+    the performance reports of two runs.
+    """
+    spec = _PERF_SPECS.get(node.get("name", ""))
+    if spec is None or "measurements" not in node:
+        return False
+    node["measurements"] = perf_measurements(spec, node.get("params") or {}, ordinal)
+    return True
 
 
 def perf_report_entry(spec: dict[str, Any]) -> dict[str, Any]:
@@ -558,6 +653,7 @@ fixture = SyntheticFixture(
     revision_url="https://github.com/ts-factory/dpdk-ethdev-ts.git",
     root_objective="DPDM EthDev Test Suite",
     report_configs=(perf_report_config,),
+    vary_leaf=vary_perf,
     tags={
         "dpdk": "synthetic",
         "vfio-pci": None,

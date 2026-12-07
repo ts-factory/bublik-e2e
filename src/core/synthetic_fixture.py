@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -297,6 +298,7 @@ class SyntheticFixture(BaseFixture):
         profiles: tuple[RunProfile, ...] = (),
         root_objective: str | None = None,
         report_configs: tuple[dict[str, Any], ...] = (),
+        vary_leaf: Callable[[dict[str, Any], int], bool] | None = None,
     ) -> None:
         self.name = name
         self.project = project
@@ -314,6 +316,25 @@ class SyntheticFixture(BaseFixture):
         self.profiles = profiles
         self.root_objective = root_objective
         self.report_configs = report_configs
+        # Makes the data of a leaf differ from run to run: called with the leaf
+        # and the ordinal of the run, returns whether it changed the leaf.
+        self.vary_leaf = vary_leaf
+
+    def vary_run(self, root: dict[str, Any], ordinal: int) -> set[int]:
+        """Give the run its own data; return the ``test_id`` of the changed leaves."""
+        changed: set[int] = set()
+        if self.vary_leaf is None:
+            return changed
+
+        def visit(node: dict[str, Any]) -> None:
+            children = node.get("iters") or []
+            if not children and self.vary_leaf(node, ordinal):
+                changed.add(node["test_id"])
+            for child in children:
+                visit(child)
+
+        visit(root)
+        return changed
 
     def profile_for(self, conclusion: str, ordinal: int) -> RunProfile | None:
         if not self.profiles:

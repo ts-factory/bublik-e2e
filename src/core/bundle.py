@@ -216,6 +216,26 @@ def _text_row_content(row: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
     return None
 
 
+def _synchronize_measurement_rows(
+    rows: list[dict[str, Any]], measurements: list[dict[str, Any]]
+) -> None:
+    """Make the MI rows of a log table carry the finalized measurements."""
+    remaining = iter(measurements)
+    kept: list[dict[str, Any]] = []
+    for row in rows:
+        if row.get("level") != "MI":
+            kept.append(row)
+            continue
+        measurement = next(remaining, None)
+        if measurement is None:
+            continue
+        for content in row.get("log_content") or []:
+            if content.get("type") == "te-log-table-content-mi":
+                content["content"] = measurement
+        kept.append(row)
+    rows[:] = kept
+
+
 def synchronize_json_logs(
     bundle_dir: Path,
     bublik: dict[str, Any],
@@ -223,11 +243,13 @@ def synchronize_json_logs(
     *,
     timestamp_delta: float = 0,
     tz_offset: timedelta = timedelta(),
+    varied_nodes: frozenset[int] = frozenset(),
 ) -> None:
     """Synchronize provider-generated JSON logs with finalized run data.
 
     Existing provider-specific table rows are retained. Only node/tree metadata,
-    known result rows, and timestamps changed by rebasing are updated.
+    known result rows, timestamps changed by rebasing and the measurements of
+    ``varied_nodes`` (the leaves the fixture gave run-specific data) are updated.
     """
     json_dir = bundle_dir / "json"
     tree_path = json_dir / "tree.json"
@@ -303,6 +325,10 @@ def synchronize_json_logs(
                     if child is not None:
                         _update_entity_model(model, child)
             elif item.get("type") == "te-log-table":
+                if node["test_id"] in varied_nodes:
+                    _synchronize_measurement_rows(
+                        item.get("data") or [], node.get("measurements") or []
+                    )
                 for row in item.get("data") or []:
                     timestamp = row.get("timestamp")
                     if timestamp_delta:
@@ -435,8 +461,12 @@ def patch_bundle(
         }
     )
     bublik_tags.update(spec.tags)
+    varied_nodes: set[int] = set()
+    vary_run = getattr(fixture, "vary_run", None)
     for root in bublik_data.get("iters", []):
         add_utc_timestamps(root, start_offset)
+        if callable(vary_run):
+            varied_nodes |= vary_run(root, int(spec.tags.get("ordinal", "0")))
 
     write_json(meta_path, meta_data, pretty)
     write_json(bublik_path, bublik_data, pretty)
@@ -446,6 +476,7 @@ def patch_bundle(
         pretty,
         timestamp_delta=timestamp_delta,
         tz_offset=start_offset,
+        varied_nodes=frozenset(varied_nodes),
     )
 
 
