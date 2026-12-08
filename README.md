@@ -182,6 +182,7 @@ days:
     - net-drv-ts.nok-warning@warn=1
     - basic.ok+ui=1       # imported through the UI, not the API
     - net-drv-ts.ok+only(basic/rss)=1   # ran only two of the packages
+    - basic.ok+live=1     # fed to the live-log upload API by the suite
 ```
 
 ```bash
@@ -263,6 +264,42 @@ Runs planned with a `+ui` marker (e.g. `--day "2026-04-21:basic.ok+ui=1"`) get
 `importVia: "ui"` in the manifest and are **not** imported by the CLI — the
 Playwright suite imports them through the UI import form, which keeps that form
 itself under test. Pass `--include-ui` to pull them through the API anyway.
+
+Runs planned with a `+live` marker (e.g. `basic.ok+live=1`) get
+`importVia: "live"` and are **never** imported by the CLI, not even with
+`--include-ui`: the Playwright suite feeds them to Bublik's live-log upload API
+(`bublik-e2e live --raw-log`, see [Live logs upload](#live-logs-upload)). Their
+bundle is published without `.done`, and `generate` also writes the files the
+suite feeds, under `<publish-dir>/.live/<id>/`:
+
+| File | What it is |
+|------|------------|
+| `log.raw` | the run as a TE raw log, written from the bundle |
+| `steps.json` | byte offsets in `log.raw` where each node starts, writes its rows and ends |
+| `meta_data.json` | the run's metadata as a TE sends it at the start (`RUNNING`, no finish) |
+| `bundle.tar` | the finished bundle, as the TE uploads it at the end |
+
+The manifest entry gains a `live` block with those absolute paths, the bundle
+dir, the source logs base and `finalPath`: `upload` when the project has a logs
+base that takes uploads, otherwise `source`.
+
+#### Extra logs bases per fixture
+
+`--setup-projects` points every project's `LOGS_BASES` at `{url}/logs/`. A plan
+can add bases after it, per fixture — the live-logs scenarios use one for the
+upload path:
+
+```yaml
+fixtures:
+  basic:
+    logsBases:
+      - name: E2E Uploads
+        uri: ["s3://bublik-e2e-logs/uploads/"]
+        storage: {type: s3, upload: true}
+```
+
+Fixtures that share a project must declare the same list. The manifest's
+`projects` entries carry them as `logsBases`.
 
 Generate and immediately import:
 
@@ -521,6 +558,8 @@ bublik-e2e live basic --dry-run --output live.json
 | `core/classify_api.py` | creating those issues and rules against imported runs |
 | `core/importer.py` | API import path and live progress table |
 | `core/live.py` | TE live-import simulation (`live` command) |
+| `core/raw_log.py` | TE raw log writer and reader, steps file |
+| `core/live_files.py` | the files a `+live` run is fed from (raw log, steps, metadata, bundle tar) |
 | `core/fixture_api.py` / `core/synthetic_fixture.py` | the public fixture-authoring API |
 | `fixtures/` | bundled `basic` / `dpdk` / `net_drv` providers |
 

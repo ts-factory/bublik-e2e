@@ -30,9 +30,11 @@ from core.constants import (
     LOG_PAGES_MIN_ROWS,
     MATRIX_KEYS,
     NOK_BORDERS,
+    RUN_COMPLETE_FILE,
     RUN_STATUS_BY_CONCLUSION,
 )
 from core.discovery import known_fixture_names, selected_fixtures
+from core.live_files import start_timestamp, write_live_files
 from core.manifest_models import Manifest
 from core.classification import build_classification, classification_manifest
 from core.planning import build_mixes, build_plan
@@ -344,6 +346,54 @@ def _remove_publication(path: Path) -> None:
         shutil.rmtree(path)
 
 
+LIVE_DIR = ".live"
+
+
+def final_path(logs_bases: list[dict[str, Any]]) -> str:
+    """``upload`` when one of a project's logs bases takes uploads."""
+    for base in logs_bases:
+        storage = base.get("storage")
+        if isinstance(storage, dict) and storage.get("upload"):
+            return "upload"
+    return "source"
+
+
+def _live_run(
+    bundle_dir: Path,
+    staging_dir: Path,
+    publication_dir: Path,
+    run_id: str,
+    *,
+    project: str,
+    source_base: str,
+    logs_bases: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Write a ``+live`` run's live files and describe them for the manifest.
+
+    The files go to ``<publish dir>/.live/<id>/``, published together with the
+    bundles; the paths recorded are where they land once published. The bundle
+    itself loses ``.done``: the run is not finished until a test publishes it.
+    """
+    (bundle_dir / RUN_COMPLETE_FILE).unlink(missing_ok=True)
+    files = write_live_files(bundle_dir, staging_dir / LIVE_DIR / run_id)
+    steps = files.read_steps()
+    final_dir = publication_dir / LIVE_DIR / run_id
+    return {
+        "rawLog": str(final_dir / files.raw_log.name),
+        "steps": str(final_dir / files.steps.name),
+        "metaData": str(final_dir / files.meta_data.name),
+        "bundle": str(final_dir / files.bundle.name),
+        "bundleDir": str(publication_dir / run_id),
+        "publishDir": str(publication_dir),
+        "sourceBase": source_base,
+        "finalPath": final_path(logs_bases),
+        "project": project,
+        "startTimestamp": start_timestamp(read_json(files.meta_data)),
+        "size": steps["size"],
+        "tests": len(steps["tests"]),
+    }
+
+
 def _rollback_publication(publish_dir: Path, backup_dir: Path | None) -> None:
     """Restore the prior publication without risking loss of the replacement."""
     if backup_dir is None:
@@ -392,7 +442,12 @@ def generate_manifest(args: argparse.Namespace, *, show_summary: bool = True) ->
     classification = build_classification(
         getattr(args, "classification", None), known_fixture_names(fixtures)
     )
-    projects = project_trackers(fixtures, getattr(args, "trackers", None) or {})
+    projects = project_trackers(
+        fixtures,
+        getattr(args, "trackers", None) or {},
+        getattr(args, "logs_bases", None) or {},
+    )
+    logs_bases = {project["name"]: project["logsBases"] for project in projects}
     planned_runs, empty_dates = build_plan(args, fixtures, mixes)
     bundles: list[dict[str, Any]] = []
     publication_dir = (
@@ -452,6 +507,17 @@ def generate_manifest(args: argparse.Namespace, *, show_summary: bool = True) ->
             measurements = summarize_measurements(iterations)
             packages = collect_packages(bundle_output_dir)
             log_pages = collect_log_pages(bundle_output_dir)
+            live = None
+            if plan.import_via == "live":
+                live = _live_run(
+                    bundle_output_dir,
+                    staging_dir,
+                    publication_dir.resolve(),
+                    spec.id,
+                    project=spec.project,
+                    source_base=f"{logs_base}/{urllib.parse.quote(seg)}/",
+                    logs_bases=logs_bases.get(spec.project, []),
+                )
 
             bundles.append(
                 {
@@ -462,6 +528,7 @@ def generate_manifest(args: argparse.Namespace, *, show_summary: bool = True) ->
                     "date": spec.run_date,
                     "importUrl": import_url,
                     "importVia": plan.import_via,
+                    **({"live": live} if live is not None else {}),
                     "pinnedResults": pin_records,
                     "rulesApplied": False,
                     "project": spec.project,

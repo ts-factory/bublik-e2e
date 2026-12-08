@@ -83,9 +83,10 @@ DayOpt = Annotated[
     typer.Option(
         metavar="YYYY-MM-DD:SPEC",
         help="Runs for one date. SPEC is a comma list of "
-        "\\[fixture.]conclusion\\[@mix]\\[+only(pkg/pkg)]\\[+ui]=count. A trailing "
-        "+ui marks the runs for import through the UI (Playwright) instead of "
-        "the CLI API import; +only(pkg/pkg) makes them run only these "
+        "\\[fixture.]conclusion\\[@mix]\\[+only(pkg/pkg)]\\[+ui|+live]=count. "
+        "A trailing +ui marks the runs for import through the UI (Playwright) "
+        "instead of the CLI API import, +live for upload as runs in progress; "
+        "+only(pkg/pkg) makes them run only these "
         "top-level packages of the fixture. Conclusions: ok, nok-warning, "
         "nok-error, warning, error, running, busy, stopped, interrupted, "
         "compromised. An unprefixed conclusion applies to every discovered "
@@ -281,11 +282,11 @@ def _plan_or_exit(
     day: Optional[List[str]],
     fill: Optional[str],
     mix: Optional[List[str]],
-) -> tuple[Optional[int], List[str], List[str], Optional[dict], dict]:
-    """Fold a --plan file into the (runs, day, mix, classification, trackers)
-    the core expects."""
+) -> tuple[Optional[int], List[str], List[str], Optional[dict], dict, dict]:
+    """Fold a --plan file into the (runs, day, mix, classification, trackers,
+    logs bases) the core expects."""
     if plan is None:
-        return runs, day or [], mix or [], None, {}
+        return runs, day or [], mix or [], None, {}, {}
     try:
         if day:
             raise CliError("--plan and --day are mutually exclusive")
@@ -303,6 +304,7 @@ def _plan_or_exit(
         loaded.mix_options() + (mix or []),
         loaded.classification_spec(),
         loaded.tracker_spec(),
+        loaded.logs_bases_spec(),
     )
 
 
@@ -324,7 +326,9 @@ def generate(
     manifest: ManifestOpt = None,
 ) -> None:
     """Generate bundles into --publish-dir and write the manifest. No import."""
-    runs, day, mix, classification, trackers = _plan_or_exit(plan, runs, day, fill, mix)
+    runs, day, mix, classification, trackers, logs_bases = _plan_or_exit(
+        plan, runs, day, fill, mix
+    )
     _dispatch(
         generate_manifest,
         url=url,
@@ -342,6 +346,7 @@ def generate(
         meta_data_schema=meta_data_schema,
         classification=classification,
         trackers=trackers,
+        logs_bases=logs_bases,
     )
 
 
@@ -396,7 +401,9 @@ def run(
     include_ui: IncludeUiOpt = False,
 ) -> None:
     """Generate bundles and import them in one shot (generate + import)."""
-    runs, day, mix, classification, trackers = _plan_or_exit(plan, runs, day, fill, mix)
+    runs, day, mix, classification, trackers, logs_bases = _plan_or_exit(
+        plan, runs, day, fill, mix
+    )
     _dispatch(
         generate_and_import,
         url=url,
@@ -420,6 +427,7 @@ def run(
         include_ui=include_ui,
         classification=classification,
         trackers=trackers,
+        logs_bases=logs_bases,
     )
 
 
@@ -585,7 +593,9 @@ def plan(
             f"[bold red]error:[/] --by must be one of: {', '.join(sorted(groups))}"
         )
         raise typer.Exit(code=1)
-    runs, day, mix, classification, trackers = _plan_or_exit(plan, runs, day, None, mix)
+    runs, day, mix, classification, trackers, logs_bases = _plan_or_exit(
+        plan, runs, day, None, mix
+    )
     try:
         args = argparse.Namespace(
             fixture=fixture or [], runs=runs, day=day, fill=None, dates=None, mix=mix
@@ -594,7 +604,7 @@ def plan(
         mixes = build_mixes(args)
         planned, empty_dates = build_plan(args, fixtures, mixes)
         build_classification(classification, known_fixture_names(fixtures))
-        project_trackers(fixtures, trackers)
+        project_trackers(fixtures, trackers, logs_bases)
     except CliError as exc:
         console.print(f"[bold red]error:[/] {exc}", soft_wrap=True)
         raise typer.Exit(code=1)
@@ -608,16 +618,25 @@ def plan(
     table.add_column(by.capitalize())
     table.add_column("Runs", justify="right")
     table.add_column("Via UI", justify="right")
+    table.add_column("Live", justify="right")
     for value in sorted({key(run) for run in planned}):
         rows = [run for run in planned if key(run) == value]
         via_ui = sum(1 for run in rows if run.import_via == "ui")
-        table.add_row(value, str(len(rows)), str(via_ui) if via_ui else "-")
+        live = sum(1 for run in rows if run.import_via == "live")
+        table.add_row(
+            value,
+            str(len(rows)),
+            str(via_ui) if via_ui else "-",
+            str(live) if live else "-",
+        )
     console.print(table)
+    live_runs = sum(1 for run in planned if run.import_via == "live")
     console.print(
         f"{len(planned)} runs, "
         f"{len({run.run_date for run in planned})} dates with runs, "
         f"{len(empty_dates)} empty, "
         f"{sum(1 for run in planned if run.import_via == 'ui')} imported through the UI"
+        + (f", {live_runs} fed live" if live_runs else "")
     )
 
 

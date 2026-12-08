@@ -25,7 +25,9 @@ DEFAULT_TRACKERS = (E2E_BUGS,)
 
 
 def project_trackers(
-    fixtures: Mapping[str, Any], spec: Mapping[str, list[dict[str, str]]]
+    fixtures: Mapping[str, Any],
+    spec: Mapping[str, list[dict[str, str]]],
+    logs_bases: Mapping[str, list[dict[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
     """One entry per project the fixtures land in, sorted by project name.
 
@@ -33,15 +35,18 @@ def project_trackers(
     :data:`DEFAULT_TRACKERS`. Trackers for a bundled fixture left out of the
     selection (``--fixture``) are ignored; for any other name they are an
     error. Fixtures that share a project must agree, since the project has one
-    references config.
+    references config. ``logs_bases`` maps a fixture name to the LOGS_BASES
+    entries its project gets after the log server's (``logsBases``), under the
+    same rules.
     """
-    unselected = set(spec) - set(fixtures)
+    logs_bases = logs_bases or {}
+    unselected = (set(spec) | set(logs_bases)) - set(fixtures)
     if unselected:
         known = known_fixture_names(fixtures)
         unknown = sorted(unselected - known)
         if unknown:
             raise CliError(
-                "trackers declared for unknown fixture(s): "
+                "settings declared for unknown fixture(s): "
                 + ", ".join(f"fixtures.{name}" for name in unknown)
                 + f"; known fixtures: {', '.join(sorted(known))}"
             )
@@ -62,7 +67,20 @@ def project_trackers(
                 f"fixtures {', '.join(names)} share project {project!r} but "
                 "declare different trackers; give them the same list"
             )
-        projects.append({"name": project, "fixtures": names, "trackers": trackers})
+        bases = [dict(base) for base in logs_bases.get(names[0], [])]
+        if any(logs_bases.get(name, []) != bases for name in names):
+            raise CliError(
+                f"fixtures {', '.join(names)} share project {project!r} but "
+                "declare different logs bases; give them the same list"
+            )
+        projects.append(
+            {
+                "name": project,
+                "fixtures": names,
+                "trackers": trackers,
+                "logsBases": bases,
+            }
+        )
     return projects
 
 
