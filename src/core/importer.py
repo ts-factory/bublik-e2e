@@ -52,7 +52,10 @@ def curl_json(
     method: str = "GET",
     payload: Any = None,
     cookie_jar: Path | None = None,
+    header_file: Path | None = None,
 ) -> Any:
+    """Call Bublik's API; ``header_file`` holds headers kept off the command line
+    (a token's ``Authorization``)."""
     command = [
         "curl",
         "--silent",
@@ -66,6 +69,8 @@ def curl_json(
     ]
     if cookie_jar is not None:
         command.extend(["--cookie", str(cookie_jar), "--cookie-jar", str(cookie_jar)])
+    if header_file is not None:
+        command.extend(["--header", f"@{header_file}"])
     if method != "GET":
         command.extend(["--request", method])
     body_input: str | None = None
