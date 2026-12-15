@@ -23,6 +23,7 @@ from rich.table import Table
 from core.bundle_import import import_bundle, upload_bundle
 from core.classification import build_classification
 from core.common import CliError, console
+from core.junit_bundle import read_report, write_bundle as write_junit_bundle
 from core.playwright_bundle import (
     SCHEMA_DIR,
     facts_from_env,
@@ -828,6 +829,140 @@ def playwright(
         if summary is not None:
             summary.parent.mkdir(parents=True, exist_ok=True)
             summary.write_text(json.dumps({"links": [link]}) + "\n", encoding="utf-8")
+    except CliError as exc:
+        console.print(f"[bold red]error:[/] {exc}", soft_wrap=True)
+        raise typer.Exit(code=1)
+
+
+JUNIT_EPILOG = """[bold]Examples[/]
+
+[dim]At the end of a bublik-preview unit-test Job: each runner's JUnit XML a package of one run,
+uploaded to the Bublik E2E_LIVE_URL names:[/]
+
+[cyan]bublik-e2e junit --results jest="$JOB_ARTIFACTS/jest.xml" --results vitest="$JOB_ARTIFACTS/vitest.xml" \\
+  --publish-dir /work/unit-results --bundle-id "$PREVIEW_NAME-$PREVIEW_DEPLOYMENT-unit-ui-$CHECK_RUN" \\
+  --ts-name bublik-ui-unit --upload --url "$E2E_LIVE_URL" --token "$E2E_LIVE_TOKEN"[/]
+"""
+
+
+@app.command(epilog=JUNIT_EPILOG)
+def junit(
+    results: Annotated[
+        List[str],
+        typer.Option(
+            help="NAME=FILE: a JUnit XML report, the package NAME of the run "
+            "(jest, vitest, pytest). Repeat for several. A missing or broken "
+            "file is a failed test of its package."
+        ),
+    ],
+    publish_dir: Annotated[
+        Path,
+        typer.Option(help="Where the bundle is written: <publish-dir>/<bundle-id>/."),
+    ],
+    bundle_id: Annotated[str, typer.Option(help="The bundle's directory name.")],
+    facts_env: Annotated[
+        str,
+        typer.Option(
+            help="Prefix of the environment variables the facts are read from "
+            "(PREVIEW_NAME, PREVIEW_SOURCE_<SLOT>_SHA, ...); the Job's own by default."
+        ),
+    ] = "",
+    project: Annotated[
+        str, typer.Option(help="Bublik project the run belongs to.")
+    ] = "bublik-preview",
+    ts_name: Annotated[str, typer.Option(help="The run's TS_NAME.")] = "unit",
+    cfg: Annotated[
+        Optional[str],
+        typer.Option(help="The run's CFG (default: the preview's name)."),
+    ] = None,
+    app_name: Annotated[
+        Optional[str], typer.Option(help="App name (default: the APP fact).")
+    ] = None,
+    upload: Annotated[
+        bool,
+        typer.Option(
+            "--upload",
+            help="Send the bundle to the instance, which stores it in its S3 upload "
+            "base and imports it. The project's 'references' must have that base.",
+        ),
+    ] = False,
+    url: UrlOpt = None,
+    email: EmailOpt = None,
+    password: PasswordOpt = None,
+    token: Annotated[
+        Optional[str],
+        typer.Option(
+            envvar="BUBLIK_TOKEN",
+            help="With --upload, an admin's personal access token, used instead of "
+            "logging in with --email and --password.",
+        ),
+    ] = None,
+    timeout: Annotated[
+        int, typer.Option(help="Seconds to wait for the import to finish.")
+    ] = 600,
+    summary: Annotated[
+        Optional[Path],
+        typer.Option(
+            help='With --upload, write {"links": [...]} with the run URL here.'
+        ),
+    ] = None,
+    schemas: Annotated[
+        Optional[Path],
+        typer.Option(
+            help="Directory with Bublik's run_log.json and meta_data.json "
+            "(default: the copies bundled with this tool)."
+        ),
+    ] = None,
+    no_validate: Annotated[
+        bool, typer.Option("--no-validate", help="Skip schema validation.")
+    ] = False,
+) -> None:
+    """Turn JUnit XML reports (Jest, Vitest, node --test, pytest) into one Bublik run bundle, and upload it."""
+    try:
+        reports = []
+        for item in results:
+            name, sep, file = item.partition("=")
+            if not sep or not name or not file:
+                raise CliError(f"--results {item!r}: expected NAME=FILE")
+            reports.append(read_report(name, Path(file)))
+        for report in reports:
+            if report.problem:
+                console.print(
+                    f"[yellow]warning:[/] {report.name}: {report.problem}",
+                    soft_wrap=True,
+                )
+        facts = facts_from_env(os.environ, facts_env)
+        facts.project = project
+        facts.ts_name = ts_name
+        if cfg:
+            facts.cfg = cfg
+        if app_name:
+            facts.app = app_name
+        written = write_junit_bundle(
+            reports,
+            facts,
+            publish_dir / bundle_id,
+            schemas=None if no_validate else (schemas or SCHEMA_DIR),
+        )
+        console.print(
+            f"[green]✓[/] bundle {written.path}: {written.tests} tests, "
+            f"{written.unexpected} unexpected",
+            soft_wrap=True,
+        )
+        if upload:
+            settings = Settings.from_args(
+                argparse.Namespace(url=url, email=email, password=password)
+            )
+            run_id = upload_bundle(settings, written.path, token=token, timeout=timeout)
+            run_url = f"{settings.ui_base_url}/runs/{run_id}"
+            print(run_url)
+            if summary is not None:
+                summary.parent.mkdir(parents=True, exist_ok=True)
+                summary.write_text(
+                    json.dumps({"links": [{"title": "Bublik run", "url": run_url}]})
+                    + "\n",
+                    encoding="utf-8",
+                )
     except CliError as exc:
         console.print(f"[bold red]error:[/] {exc}", soft_wrap=True)
         raise typer.Exit(code=1)

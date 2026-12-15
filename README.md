@@ -64,6 +64,7 @@ uv run pytest
 | `plan` | Expand a plan file and print what it would generate. **Writes nothing.** | No |
 | `live` | Stream one fixture run into the instance over TE's live-import API (`init`/`feed`/`finish`), paced in real time. | Yes |
 | `playwright` | Turn a Playwright JSON report into one run's bundle, and with `--import` import it or with `--upload` upload it. | With `--import` or `--upload` |
+| `junit` | Turn JUnit XML reports (Jest, Vitest, `node --test`, pytest) into one run's bundle, and with `--upload` upload it. | With `--upload` |
 
 ### Configuration
 
@@ -606,6 +607,41 @@ bublik-e2e playwright \
   with `"storage": {"type": "s3", "upload": true}`. `--token` sends a personal
   access token; without one it logs in with `--email` and `--password`.
 
+## Unit-test results as a run
+
+`bublik-e2e junit` turns JUnit XML reports into one run. Each `--results
+NAME=FILE` becomes a package of the run, named NAME. Under it come the
+directories and file the test lives in, then its `describe` blocks or class,
+then the test:
+
+- **pytest:** the dotted `classname` gives the module and class. A
+  parametrized `test_x[1]` becomes the test `test_x` with the parameter
+  `param=1`.
+- **Jest:** the reporter is `jest-junit`, run with `JEST_JUNIT_ADD_FILE_ATTRIBUTE=true
+  JEST_JUNIT_CLASSNAME="{classname}" JEST_JUNIT_TITLE="{title}"
+  JEST_JUNIT_ANCESTOR_SEPARATOR=" > "`. The test's `file` gives where it
+  lives, and its `classname` gives the describe chain.
+- **Vitest:** the suite named after the file gives where the test lives.
+  `outer > inner > test` gives the chain.
+- **`node --test`:** the nested suites give the chain. Node 24's `file`
+  attribute gives the file; older versions write none.
+
+How results are reported:
+
+- **Verdicts.** A failure's first line is the test's verdict; an `<error>`
+  is prefixed `error:`. A skip's message is its verdict.
+- **Log page.** The failure text, stdout and stderr fill the test's log page.
+- **Run status.** Any failure makes RUN_STATUS ERROR, as in a Playwright run.
+- **Bad reports.** A report that is missing or isn't XML shows up as a
+  failed test `results` in its package.
+
+```bash
+bublik-e2e junit --results jest=jest.xml --results vitest=vitest.xml \
+  --publish-dir /work/unit-results --bundle-id "$PREVIEW_NAME-$PREVIEW_DEPLOYMENT-unit-ui-$CHECK_RUN" \
+  --ts-name bublik-ui-unit --upload --url "$E2E_LIVE_URL" --token "$E2E_LIVE_TOKEN" \
+  --summary "$JOB_ARTIFACTS/summary.json"
+```
+
 ## Package layout
 
 `src/`:
@@ -624,6 +660,7 @@ bublik-e2e playwright \
 | `core/importer.py` | API import path and live progress table |
 | `core/live.py` | TE live-import simulation (`live` command) |
 | `core/playwright_bundle.py` | Playwright JSON report to bundle (`playwright` command) |
+| `core/junit_bundle.py` | JUnit XML reports to bundle (`junit` command) |
 | `core/bundle_import.py` | importing one published bundle into a project |
 | `core/log_json.py` | the per-node log JSON (`json/`) Bublik's log viewer reads |
 | `core/fixture_api.py` / `core/synthetic_fixture.py` | the public fixture-authoring API |

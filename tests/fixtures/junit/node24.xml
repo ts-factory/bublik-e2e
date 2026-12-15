@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testcase name="apps/bublik/e2e/support/classification.unit.ts" time="0.085547" classname="test" file="/work/apps/bublik/e2e/support/classification.unit.ts" failure="test failed">
+		<failure type="testCodeFailure" message="test failed">
+[Error: test failed] { code: 'ERR_TEST_FAILURE', failureType: 'testCodeFailure', cause: 'test failed', exitCode: 1, signal: null }
+		</failure>
+	</testcase>
+	<testsuite name="latestRead" time="0.001901" disabled="0" errors="0" tests="2" failures="0" skipped="0" timestamp="2026-10-30T21:01:33.710Z" hostname="host">
+		<testcase name="reads once per key" time="0.000562" classname="latestRead" file="/work/apps/bublik/e2e/support/latest-read.unit.ts"/>
+		<testsuite name="failures" time="0.000400" disabled="0" errors="0" tests="1" failures="0" skipped="0" timestamp="2026-10-30T21:01:33.711Z" hostname="host">
+			<testcase name="a failed read is tried again" time="0.000365" classname="failures" file="/work/apps/bublik/e2e/support/latest-read.unit.ts"/>
+		</testsuite>
+	</testsuite>
+	<testcase name="top level passes" time="0.000100" classname="test" file="/work/apps/bublik/e2e/support/lone-result.unit.ts"/>
+</testsuites>
