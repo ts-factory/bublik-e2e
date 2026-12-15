@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="jest tests" tests="4" failures="1" errors="0" time="0.161">
+  <testsuite name="libs/shared/hooks/src/a.test.tsx" errors="0" failures="1" skipped="1" timestamp="2026-10-30T20:06:43" time="0.11" tests="3">
+    <testcase classname="" name="top level passes" time="0.001" file="libs/shared/hooks/src/a.test.tsx">
+    </testcase>
+    <testcase classname="outer &gt; inner" name="fails" time="0.002" file="libs/shared/hooks/src/a.test.tsx">
+      <failure>Error: expect(received).toBe(expected) // Object.is equality
+
+Expected: 2
+Received: 1
+    at Object.&lt;anonymous&gt; (/work/libs/shared/hooks/src/a.test.tsx:5:14)</failure>
+    </testcase>
+    <testcase classname="outer" name="skipped one" time="0" file="libs/shared/hooks/src/a.test.tsx">
+      <skipped/>
+    </testcase>
+  </testsuite>
+  <testsuite name="libs/bublik/config/src/b.spec.ts" errors="0" failures="0" skipped="0" timestamp="2026-10-30T20:06:44" time="0.02" tests="1">
+    <testcase classname="config" name="reads the defaults" time="0.004" file="libs/bublik/config/src/b.spec.ts">
+    </testcase>
+  </testsuite>
+</testsuites>

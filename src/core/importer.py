@@ -52,7 +52,10 @@ def curl_json(
     method: str = "GET",
     payload: Any = None,
     cookie_jar: Path | None = None,
+    header_file: Path | None = None,
 ) -> Any:
+    """Call Bublik's API; ``header_file`` holds headers kept off the command line
+    (a token's ``Authorization``)."""
     command = [
         "curl",
         "--silent",
@@ -66,6 +69,8 @@ def curl_json(
     ]
     if cookie_jar is not None:
         command.extend(["--cookie", str(cookie_jar), "--cookie-jar", str(cookie_jar)])
+    if header_file is not None:
+        command.extend(["--header", f"@{header_file}"])
     if method != "GET":
         command.extend(["--request", method])
     body_input: str | None = None
@@ -254,8 +259,13 @@ def reconcile_run_ids(
         )
 
 
-def schedule_import(base_url: str, import_url: str, cookie_jar: Path) -> int:
-    query = urllib.parse.urlencode({"url": import_url})
+def schedule_import(
+    base_url: str, import_url: str, cookie_jar: Path, project_id: int | None = None
+) -> int:
+    params: dict[str, Any] = {"url": import_url}
+    if project_id is not None:
+        params["project"] = project_id
+    query = urllib.parse.urlencode(params)
     response = curl_json(
         f"{base_url}/api/v2/importruns/source/?{query}", cookie_jar=cookie_jar
     )
@@ -462,35 +472,9 @@ def upsert_config(
     )
 
 
-def ensure_api_projects(
-    manifest: dict[str, Any], base_url: str, cookie_jar: Path
-) -> None:
-    projects = curl_json(f"{base_url}/api/v2/projects/", cookie_jar=cookie_jar)
-    projects_by_name = {project["name"]: project for project in projects}
-    project_names = sorted({bundle["project"] for bundle in manifest["bundles"]})
-    # A manifest from before trackers were configurable has no "projects";
-    # every project then gets the default trackers, as it always did.
-    trackers_by_project = {
-        project["name"]: project["trackers"] for project in manifest.get("projects", [])
-    }
-    configs_by_project: dict[str, list[dict[str, Any]]] = {}
-    for config in manifest.get("configs", []):
-        configs_by_project.setdefault(config["project"], []).append(config)
-    references = {
-        "REVISIONS": {
-            "TE_REV": {
-                "uri": "https://github.com/ts-factory/test-environment",
-                "name": "Test Environment",
-            }
-        },
-        "LOGS_BASES": [
-            {
-                "uri": [f"{base_url}/logs/"],
-                "name": "Local Logs Base",
-            }
-        ],
-    }
-    meta = {
+def meta_config() -> dict[str, Any]:
+    """The ``meta`` config: which metas the UI shows as which category."""
+    return {
         "Lab": {
             "type": "label",
             "set-patterns": ["fixture"],
@@ -543,7 +527,11 @@ def ensure_api_projects(
             "set-patterns": ["CFG"],
         },
     }
-    per_conf = {
+
+
+def per_conf_config() -> dict[str, Any]:
+    """The ``per_conf`` config every e2e project gets."""
+    return {
         "EMAIL_FROM": "noreply@ts-factory.io",
         "EMAIL_HOST": "localhost",
         "EMAIL_PORT": 25,
@@ -576,6 +564,38 @@ def ensure_api_projects(
         "NOT_PERMISSION_REQUIRED_ACTIONS": [],
     }
 
+
+def ensure_api_projects(
+    manifest: dict[str, Any], base_url: str, cookie_jar: Path
+) -> None:
+    projects = curl_json(f"{base_url}/api/v2/projects/", cookie_jar=cookie_jar)
+    projects_by_name = {project["name"]: project for project in projects}
+    project_names = sorted({bundle["project"] for bundle in manifest["bundles"]})
+    # A manifest from before trackers were configurable has no "projects";
+    # every project then gets the default trackers, as it always did.
+    trackers_by_project = {
+        project["name"]: project["trackers"] for project in manifest.get("projects", [])
+    }
+    configs_by_project: dict[str, list[dict[str, Any]]] = {}
+    for config in manifest.get("configs", []):
+        configs_by_project.setdefault(config["project"], []).append(config)
+    references = {
+        "REVISIONS": {
+            "TE_REV": {
+                "uri": "https://github.com/ts-factory/test-environment",
+                "name": "Test Environment",
+            }
+        },
+        "LOGS_BASES": [
+            {
+                "uri": [f"{base_url}/logs/"],
+                "name": "Local Logs Base",
+            }
+        ],
+    }
+
+    meta = meta_config()
+    per_conf = per_conf_config()
     existing_configs = curl_json(f"{base_url}/api/v2/config/", cookie_jar=cookie_jar)
 
     for project_name in project_names:
