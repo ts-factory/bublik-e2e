@@ -206,6 +206,43 @@ class ExpectedRun(_Model):
     logUrl: str | None = None
 
 
+class LiveRun(_Model):
+    """What the Playwright suite needs to feed a ``+live`` run to Bublik.
+
+    Every path is absolute, on the host that generated the manifest, inside the
+    publish directory. The raw log carries no metas, so the same files serve
+    any number of runs: a test makes a run of its own by giving it its own
+    ``START_TIMESTAMP`` (see ``startTimestamp``).
+    """
+
+    #: The TE raw log, as the Logger writes it during the run.
+    rawLog: str
+    #: Byte offsets of every node in ``rawLog`` (core.raw_log).
+    steps: str
+    #: The metas to post when the run starts: RUN_STATUS RUNNING, no finish.
+    metaData: str
+    #: The finished run as an uncompressed tar for ``importruns/upload/``,
+    #: ``meta_data.json`` first.
+    bundle: str
+    #: The finished run unpacked in the log server's directory, served at the
+    #: bundle's ``importUrl``, without ``.done``.
+    bundleDir: str
+    publishDir: str
+    #: URL the log server serves ``publishDir`` at, with a trailing slash.
+    sourceBase: str
+    #: How the run's final publish reaches Bublik: ``upload`` when its
+    #: project has a logs base taking uploads, else ``source``.
+    finalPath: Literal["upload", "source"]
+    project: str
+    #: The exact START_TIMESTAMP string in ``metaData``, ``bundle`` and
+    #: ``bundleDir``; replace it (same length) to make a run of one's own.
+    startTimestamp: str
+    #: Bytes in ``rawLog``.
+    size: int
+    #: Leaf tests in ``steps``.
+    tests: int
+
+
 class Bundle(_Model):
     """One generated+published fixture run and everything derived from it."""
 
@@ -217,8 +254,11 @@ class Bundle(_Model):
     importUrl: str
     # How the bundle reaches the instance: "api" bundles are imported by the
     # CLI (`bublik-e2e import`); "ui" bundles are left for the Playwright suite
-    # to import through the UI, exercising the import form itself.
-    importVia: Literal["api", "ui"] = "api"
+    # to import through the UI, exercising the import form itself; "live"
+    # bundles are left for the suite to upload as a run in progress (`live`).
+    importVia: Literal["api", "ui", "live"] = "api"
+    #: Present on ``importVia: live`` bundles only.
+    live: LiveRun | None = None
     project: str
     e2eRunId: str
     runStatus: RunStatus | None
@@ -270,6 +310,9 @@ class Project(_Model):
     fixtures: list[str]
     #: In config order; the first is the UI's default tracker. May be empty.
     trackers: list[Tracker]
+    #: LOGS_BASES entries after the local log server's (free-form: name, uri,
+    #: storage). Empty for a project with the log server's base only.
+    logsBases: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class PinnedResult(_Model):

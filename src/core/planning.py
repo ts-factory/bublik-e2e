@@ -33,9 +33,16 @@ class PlannedRun:
     run_date: str
     ordinal: int
     day_index: int
+    # "api": imported by the CLI; "ui": left for the Playwright suite to import
+    # through the import form; "live": left for the suite to upload live.
     import_via: str = "api"
     # The top-level packages the run ran, in the fixture's order; None is all.
     packages: tuple[str, ...] | None = None
+
+
+#: Day-item suffixes that keep a run out of the CLI's import, and the
+#: ``importVia`` they give it.
+IMPORT_VIA_SUFFIXES = {"+ui": "ui", "+live": "live"}
 
 
 def parse_date(value: str) -> datetime:
@@ -146,13 +153,15 @@ _ONLY_MARKER = re.compile(r"^(?P<rest>.*)\+only\((?P<packages>[^()]*)\)$")
 
 
 def parse_day_entry(entry: str) -> tuple[str, list[DayItem]]:
-    """Parse ``YYYY-MM-DD:[fixture.]conclusion[@mixref][+only(pkg/pkg)][+ui]=count,...``.
+    """Parse ``YYYY-MM-DD:[fixture.]conclusion[@mixref][+only(pkg/pkg)][+ui|+live]=count``.
 
     ``mixref`` is either a named ``--mix`` reference or an inline definition
     ``key=val;key=val``; inline definitions are returned as parsed ``MixValue``
     lists. The count is split off the right (``rsplit``) so inline ``=`` signs
     in the mix do not confuse it. A trailing ``+ui`` marks the runs for import
-    through the UI (the Playwright suite) instead of the CLI's API import.
+    through the UI (the Playwright suite) instead of the CLI's API import; a
+    trailing ``+live`` generates them with a TE raw log, for the suite to
+    upload as a run in progress.
     ``+only(pkg/pkg)`` makes the runs run only these top-level packages of the
     fixture, as a run of a part of a test suite does; the last item of each
     spec is then the tuple of their names, and None otherwise.
@@ -176,9 +185,11 @@ def parse_day_entry(entry: str) -> tuple[str, list[DayItem]]:
         if count < 0:
             raise CliError(f"run count cannot be negative: {item!r}")
         import_via = "api"
-        if lhs.endswith("+ui"):
-            import_via = "ui"
-            lhs = lhs[: -len("+ui")].strip()
+        for suffix, via in IMPORT_VIA_SUFFIXES.items():
+            if lhs.endswith(suffix):
+                import_via = via
+                lhs = lhs[: -len(suffix)].strip()
+                break
         packages: tuple[str, ...] | None = None
         only = _ONLY_MARKER.match(lhs)
         if only:

@@ -24,6 +24,7 @@ from core.common import CliError, console
 from core.discovery import known_fixture_names, selected_fixtures
 from core.importer import generate_and_import, import_manifest
 from core.live import simulate_live_run
+from core.live_upload import upload_live_run
 from core.manifest import generate_manifest
 from core.manifest_models import manifest_json_schema
 from core.plan_models import plan_json_schema
@@ -83,9 +84,10 @@ DayOpt = Annotated[
     typer.Option(
         metavar="YYYY-MM-DD:SPEC",
         help="Runs for one date. SPEC is a comma list of "
-        "\\[fixture.]conclusion\\[@mix]\\[+only(pkg/pkg)]\\[+ui]=count. A trailing "
-        "+ui marks the runs for import through the UI (Playwright) instead of "
-        "the CLI API import; +only(pkg/pkg) makes them run only these "
+        "\\[fixture.]conclusion\\[@mix]\\[+only(pkg/pkg)]\\[+ui|+live]=count. "
+        "A trailing +ui marks the runs for import through the UI (Playwright) "
+        "instead of the CLI API import, +live for upload as runs in progress; "
+        "+only(pkg/pkg) makes them run only these "
         "top-level packages of the fixture. Conclusions: ok, nok-warning, "
         "nok-error, warning, error, running, busy, stopped, interrupted, "
         "compromised. An unprefixed conclusion applies to every discovered "
@@ -281,11 +283,11 @@ def _plan_or_exit(
     day: Optional[List[str]],
     fill: Optional[str],
     mix: Optional[List[str]],
-) -> tuple[Optional[int], List[str], List[str], Optional[dict], dict]:
-    """Fold a --plan file into the (runs, day, mix, classification, trackers)
-    the core expects."""
+) -> tuple[Optional[int], List[str], List[str], Optional[dict], dict, dict]:
+    """Fold a --plan file into the (runs, day, mix, classification, trackers,
+    logs bases) the core expects."""
     if plan is None:
-        return runs, day or [], mix or [], None, {}
+        return runs, day or [], mix or [], None, {}, {}
     try:
         if day:
             raise CliError("--plan and --day are mutually exclusive")
@@ -303,6 +305,7 @@ def _plan_or_exit(
         loaded.mix_options() + (mix or []),
         loaded.classification_spec(),
         loaded.tracker_spec(),
+        loaded.logs_bases_spec(),
     )
 
 
@@ -324,7 +327,9 @@ def generate(
     manifest: ManifestOpt = None,
 ) -> None:
     """Generate bundles into --publish-dir and write the manifest. No import."""
-    runs, day, mix, classification, trackers = _plan_or_exit(plan, runs, day, fill, mix)
+    runs, day, mix, classification, trackers, logs_bases = _plan_or_exit(
+        plan, runs, day, fill, mix
+    )
     _dispatch(
         generate_manifest,
         url=url,
@@ -342,6 +347,7 @@ def generate(
         meta_data_schema=meta_data_schema,
         classification=classification,
         trackers=trackers,
+        logs_bases=logs_bases,
     )
 
 
@@ -396,7 +402,9 @@ def run(
     include_ui: IncludeUiOpt = False,
 ) -> None:
     """Generate bundles and import them in one shot (generate + import)."""
-    runs, day, mix, classification, trackers = _plan_or_exit(plan, runs, day, fill, mix)
+    runs, day, mix, classification, trackers, logs_bases = _plan_or_exit(
+        plan, runs, day, fill, mix
+    )
     _dispatch(
         generate_and_import,
         url=url,
@@ -420,6 +428,7 @@ def run(
         include_ui=include_ui,
         classification=classification,
         trackers=trackers,
+        logs_bases=logs_bases,
     )
 
 
@@ -444,19 +453,57 @@ LIVE_EPILOG = """[bold]Examples[/]
 [dim]Print the init/feed/finish payloads without contacting Bublik:[/]
 
 [cyan]bublik-e2e live basic --dry-run --output live.json[/]
+
+[dim]Upload a run's raw log as it is written, then upload the finished bundle:[/]
+
+[cyan]BUBLIK_TOKEN=bpat_... bublik-e2e live basic --transport upload --speed 10 --then-import --final-path upload[/]
+
+[dim]Replay a +live run of the manifest, cutting records and resending chunks:[/]
+
+[cyan]bublik-e2e live --transport upload --raw-log e2e/.live/<id>/log.raw --split-records --repeat-every 3[/]
+
+[dim]A TE that dies after 2 tests and says so:[/]
+
+[cyan]bublik-e2e live basic --transport upload --stop-after 2 --abort[/]
 """
+
+UPLOAD_PANEL = "Upload transport (--transport upload)"
+# The upload-only options as the live command defaults them, so the listener
+# transport can refuse the ones it would silently ignore.
+UPLOAD_DEFAULTS: dict[str, object] = {
+    "raw_log": None,
+    "meta_data": None,
+    "steps": None,
+    "bundle": None,
+    "project": None,
+    "chunk_size": None,
+    "gzip": False,
+    "split_records": False,
+    "repeat_every": 0,
+    "skip_every": 0,
+    "abort": False,
+    "final_path": "source",
+}
 
 
 @app.command(epilog=LIVE_EPILOG)
 def live(
     fixture: Annotated[
-        str,
+        Optional[str],
         typer.Argument(
-            metavar="FIXTURE",
+            metavar="[FIXTURE]",
             help="Bundled fixture name (basic, dpdk-ethdev-ts, net-drv-ts) or a "
-            "fixture provider directory (containing fixture.py).",
+            "fixture provider directory (containing fixture.py). Not with --raw-log.",
         ),
-    ],
+    ] = None,
+    transport: Annotated[
+        str,
+        typer.Option(
+            help="'listener': TE's live-import events (init/feed/finish). "
+            "'upload': the raw log's bytes over the live logs API "
+            "(importruns/live/).",
+        ),
+    ] = "listener",
     conclusion: Annotated[
         str,
         typer.Option(help="Conclusion whose result mix the streamed run gets."),
@@ -476,9 +523,12 @@ def live(
         ),
     ] = 1.0,
     batch_interval: Annotated[
-        float,
-        typer.Option(help="Seconds between feed requests (events are batched)."),
-    ] = 1.0,
+        Optional[float],
+        typer.Option(
+            help="Seconds between feed requests (events are batched; default 1), "
+            "or between upload cycles (default: the interval the server suggests).",
+        ),
+    ] = None,
     stop_after: Annotated[
         Optional[str],
         typer.Option(
@@ -492,7 +542,7 @@ def live(
         typer.Option(
             metavar="PERCENT",
             help="Drop the events of this percentage of tests; Bublik fills the "
-            "gaps with LOST results.",
+            "gaps with LOST results. Listener only.",
         ),
     ] = None,
     seed: Annotated[
@@ -501,20 +551,130 @@ def live(
     then_import: Annotated[
         bool,
         typer.Option(
-            help="After finishing, publish the bundle and source-import it, "
-            "replacing the live data like TE publishing its logs. Needs "
-            "--publish-dir.",
+            help="After finishing, hand the finished run over, replacing the live "
+            "data like TE publishing its logs: a source import from --publish-dir, "
+            "or with --final-path upload, the bundle uploaded to importruns/upload/.",
+        ),
+    ] = False,
+    final_path: Annotated[
+        str,
+        typer.Option(
+            help="How --then-import hands the run over: 'source' or 'upload'.",
+            rich_help_panel=UPLOAD_PANEL,
+        ),
+    ] = "source",
+    raw_log: Annotated[
+        Optional[Path],
+        typer.Option(
+            help="Upload this raw log instead of generating a run. meta_data.json, "
+            "steps.json and bundle.tar next to it are used when present (the "
+            "layout generate writes for +live runs).",
+            rich_help_panel=UPLOAD_PANEL,
+        ),
+    ] = None,
+    meta_data: Annotated[
+        Optional[Path],
+        typer.Option(
+            help="With --raw-log: the metas the run starts with.",
+            rich_help_panel=UPLOAD_PANEL,
+        ),
+    ] = None,
+    steps: Annotated[
+        Optional[Path],
+        typer.Option(
+            help="With --raw-log: its steps file (test ends for --stop-after); "
+            "without one they are read from the log.",
+            rich_help_panel=UPLOAD_PANEL,
+        ),
+    ] = None,
+    bundle: Annotated[
+        Optional[Path],
+        typer.Option(
+            help="With --raw-log: the finished run for --then-import, a bundle tar "
+            "or directory (a directory under --publish-dir for --final-path source).",
+            rich_help_panel=UPLOAD_PANEL,
+        ),
+    ] = None,
+    project: Annotated[
+        Optional[str],
+        typer.Option(
+            help="Project name the run starts in (default: the fixture's, or the "
+            "PROJECT meta). With --then-import it must be the PROJECT meta, the "
+            "project the final import goes to.",
+            rich_help_panel=UPLOAD_PANEL,
+        ),
+    ] = None,
+    token: Annotated[
+        Optional[str],
+        typer.Option(
+            envvar="BUBLIK_TOKEN",
+            help="Personal access token (bpat_...) for the upload API; better set "
+            "BUBLIK_TOKEN than pass it here, where the shell history and the process "
+            "list keep it. Without one the CLI logs in with --email/--password.",
+            rich_help_panel=UPLOAD_PANEL,
+        ),
+    ] = None,
+    chunk_size: Annotated[
+        Optional[int],
+        typer.Option(
+            metavar="BYTES",
+            help="Largest chunk per request (default 4 MiB, at most the server's "
+            "chunk_max).",
+            rich_help_panel=UPLOAD_PANEL,
+        ),
+    ] = None,
+    gzip: Annotated[
+        bool,
+        typer.Option(
+            help="Send chunks with Content-Encoding: gzip.",
+            rich_help_panel=UPLOAD_PANEL,
+        ),
+    ] = False,
+    split_records: Annotated[
+        bool,
+        typer.Option(
+            help="Misbehave: end every chunk half way into the next record.",
+            rich_help_panel=UPLOAD_PANEL,
+        ),
+    ] = False,
+    repeat_every: Annotated[
+        int,
+        typer.Option(
+            metavar="N",
+            help="Misbehave: every Nth cycle, resend the previous chunk first "
+            "(the server answers 409 and the right offset).",
+            rich_help_panel=UPLOAD_PANEL,
+        ),
+    ] = 0,
+    skip_every: Annotated[
+        int,
+        typer.Option(
+            metavar="N",
+            help="Misbehave: every Nth cycle (N >= 2), send nothing.",
+            rich_help_panel=UPLOAD_PANEL,
+        ),
+    ] = 0,
+    abort: Annotated[
+        bool,
+        typer.Option(
+            help="With --stop-after: tell the server the run will not go on "
+            "(importruns/live/<key>/abort/).",
+            rich_help_panel=UPLOAD_PANEL,
         ),
     ] = False,
     dry_run: Annotated[
         bool,
         typer.Option(
-            help="Print the init/feed/finish payloads as JSON instead of streaming."
+            help="Print the init/feed/finish payloads as JSON instead of streaming; "
+            "with --transport upload, write the run's live files to --output.",
         ),
     ] = False,
     output: Annotated[
         Optional[Path],
-        typer.Option(help="With --dry-run, write the payloads to this file."),
+        typer.Option(
+            help="With --dry-run, write the payloads to this file (listener) or "
+            "the live files to this directory (upload)."
+        ),
     ] = None,
     publish_dir: PublishDirOpt = None,
     pretty: PrettyOpt = False,
@@ -527,17 +687,14 @@ def live(
     setup_projects: SetupProjectsOpt = False,
     timeout: TimeoutOpt = 600,
 ) -> None:
-    """Stream one fixture run into the instance over the TE live-import API."""
-    _dispatch(
-        simulate_live_run,
+    """Stream one run into the instance, as TE's live import or live log upload."""
+    common = dict(
         fixture=fixture,
         conclusion=conclusion,
         mix=mix,
         speed=speed,
-        batch_interval=batch_interval,
         stop_after=stop_after,
         drop_rate=drop_rate,
-        seed=seed,
         then_import=then_import,
         dry_run=dry_run,
         output=output,
@@ -552,6 +709,49 @@ def live(
         setup_projects=setup_projects,
         timeout=timeout,
     )
+    upload = dict(
+        raw_log=raw_log,
+        meta_data=meta_data,
+        steps=steps,
+        bundle=bundle,
+        project=project,
+        token=token,
+        chunk_size=chunk_size,
+        gzip=gzip,
+        split_records=split_records,
+        repeat_every=repeat_every,
+        skip_every=skip_every,
+        abort=abort,
+        final_path=final_path,
+    )
+    if transport not in {"listener", "upload"}:
+        _fail("--transport must be 'listener' or 'upload'")
+    if final_path not in {"source", "upload"}:
+        _fail("--final-path must be 'source' or 'upload'")
+    if transport == "upload":
+        _dispatch(upload_live_run, batch_interval=batch_interval, **common, **upload)
+        return
+    # token also comes from BUBLIK_TOKEN, so it is no reason to refuse.
+    changed = [
+        "--" + name.replace("_", "-")
+        for name, value in upload.items()
+        if name in UPLOAD_DEFAULTS and value != UPLOAD_DEFAULTS[name]
+    ]
+    if changed:
+        _fail(f"{', '.join(changed)} only apply to --transport upload")
+    if fixture is None:
+        _fail("give a FIXTURE to stream")
+    _dispatch(
+        simulate_live_run,
+        batch_interval=1.0 if batch_interval is None else batch_interval,
+        seed=seed,
+        **common,
+    )
+
+
+def _fail(message: str) -> None:
+    console.print(f"[bold red]error:[/] {message}", soft_wrap=True)
+    raise typer.Exit(code=1)
 
 
 PLAN_EPILOG = """[bold]Examples[/]
@@ -585,7 +785,9 @@ def plan(
             f"[bold red]error:[/] --by must be one of: {', '.join(sorted(groups))}"
         )
         raise typer.Exit(code=1)
-    runs, day, mix, classification, trackers = _plan_or_exit(plan, runs, day, None, mix)
+    runs, day, mix, classification, trackers, logs_bases = _plan_or_exit(
+        plan, runs, day, None, mix
+    )
     try:
         args = argparse.Namespace(
             fixture=fixture or [], runs=runs, day=day, fill=None, dates=None, mix=mix
@@ -594,7 +796,7 @@ def plan(
         mixes = build_mixes(args)
         planned, empty_dates = build_plan(args, fixtures, mixes)
         build_classification(classification, known_fixture_names(fixtures))
-        project_trackers(fixtures, trackers)
+        project_trackers(fixtures, trackers, logs_bases)
     except CliError as exc:
         console.print(f"[bold red]error:[/] {exc}", soft_wrap=True)
         raise typer.Exit(code=1)
@@ -608,16 +810,25 @@ def plan(
     table.add_column(by.capitalize())
     table.add_column("Runs", justify="right")
     table.add_column("Via UI", justify="right")
+    table.add_column("Live", justify="right")
     for value in sorted({key(run) for run in planned}):
         rows = [run for run in planned if key(run) == value]
         via_ui = sum(1 for run in rows if run.import_via == "ui")
-        table.add_row(value, str(len(rows)), str(via_ui) if via_ui else "-")
+        live = sum(1 for run in rows if run.import_via == "live")
+        table.add_row(
+            value,
+            str(len(rows)),
+            str(via_ui) if via_ui else "-",
+            str(live) if live else "-",
+        )
     console.print(table)
+    live_runs = sum(1 for run in planned if run.import_via == "live")
     console.print(
         f"{len(planned)} runs, "
         f"{len({run.run_date for run in planned})} dates with runs, "
         f"{len(empty_dates)} empty, "
         f"{sum(1 for run in planned if run.import_via == 'ui')} imported through the UI"
+        + (f", {live_runs} fed live" if live_runs else "")
     )
 
 

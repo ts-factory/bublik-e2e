@@ -249,6 +249,11 @@ def reconcile_run_ids(
     database no longer has are cleared rather than trusted.
     """
     for bundle in manifest["bundles"]:
+        if bundle.get("importVia", "api") == "live":
+            # Each test makes a run of its own from a live bundle; none of
+            # them is this bundle's.
+            bundle["runId"] = None
+            continue
         bundle["runId"] = find_existing_run_id(
             base_url, bundle["importUrl"], cookie_jar
         )
@@ -576,6 +581,10 @@ def ensure_api_projects(
         "NOT_PERMISSION_REQUIRED_ACTIONS": [],
     }
 
+    logs_bases_by_project = {
+        project["name"]: project.get("logsBases") or []
+        for project in manifest.get("projects", [])
+    }
     existing_configs = curl_json(f"{base_url}/api/v2/config/", cookie_jar=cookie_jar)
 
     for project_name in project_names:
@@ -601,6 +610,12 @@ def ensure_api_projects(
                     trackers_by_project.get(project_name, list(DEFAULT_TRACKERS))
                 ),
                 **references,
+                # A plan's extra bases (an upload base, say) follow the log
+                # server's, which stays first: it is where fixtures are served.
+                "LOGS_BASES": [
+                    *references["LOGS_BASES"],
+                    *logs_bases_by_project.get(project_name, []),
+                ],
             },
             project_id=project["id"],
         )
@@ -670,8 +685,14 @@ def import_via_api(
     include_ui = getattr(args, "include_ui", False)
     api_bundles: list[dict[str, Any]] = []
     ui_bundles: list[dict[str, Any]] = []
+    live_bundles: list[dict[str, Any]] = []
     for bundle in manifest["bundles"]:
-        if not include_ui and bundle.get("importVia", "api") == "ui":
+        via = bundle.get("importVia", "api")
+        if via == "live":
+            # Never imported here, even with --include-ui: the run is meant to
+            # reach Bublik live, uploaded by a test.
+            live_bundles.append(bundle)
+        elif not include_ui and via == "ui":
             ui_bundles.append(bundle)
         else:
             api_bundles.append(bundle)
@@ -725,6 +746,11 @@ def import_via_api(
         parts.append(
             f"left {pending_ui} of {len(ui_bundles)} UI-import bundles "
             "for the Playwright suite (importVia=ui)"
+        )
+    if live_bundles:
+        parts.append(
+            f"left {len(live_bundles)} live bundles for the Playwright suite "
+            "(importVia=live)"
         )
     console.print(f"[green]✓[/] {'; '.join(parts)}")
     timing = build_timing_summary(manifest["bundles"], completed_at, import_start)
