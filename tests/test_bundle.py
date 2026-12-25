@@ -307,3 +307,95 @@ def test_run_of_some_packages_needs_a_fixture_with_packages(tmp_path: Path) -> N
         generate_bundle(
             fixture, _spec(fixture, "part", ("storage",)), tmp_path / "part", False
         )
+
+
+def _perf_bundle(tmp_path: Path, ordinal: int) -> tuple[Path, dict[tuple, list[dict]]]:
+    """Generate a dpdk run; return its directory and the perf measurements by leaf."""
+    fixture = discover_fixtures()["dpdk-ethdev-ts"]
+    bundle_dir = tmp_path / f"run-{ordinal}"
+    spec = FixtureSpec(
+        id=f"dpdk-run-{ordinal}",
+        fixture_name=fixture.name,
+        fixture_id=f"e2e:dpdk-{ordinal}",
+        project=fixture.project,
+        conclusion="ok",
+        mix_name="test",
+        run_date="2026-04-25",
+        tags={"ordinal": str(ordinal)},
+    )
+    generate_bundle(fixture, spec, bundle_dir, pretty=False)
+    measurements = {
+        (leaf["name"], tuple(sorted(leaf["params"].items()))): leaf["measurements"]
+        for leaf in _leaves(read_json(bundle_dir / "bublik.json")["iters"][0])
+        if leaf["path"][-2] == "perf" and "measurements" in leaf
+    }
+    return bundle_dir, measurements
+
+
+def _pps(measurement: dict) -> float:
+    return measurement["results"][0]["entries"][0]["value"]
+
+
+def test_perf_measurements_differ_between_runs_and_stay_reproducible(
+    tmp_path: Path,
+) -> None:
+    _, first = _perf_bundle(tmp_path, 1)
+    _, second = _perf_bundle(tmp_path, 2)
+    _, first_again = _perf_bundle(tmp_path / "again", 1)
+
+    assert first == first_again
+    assert first.keys() == second.keys()
+
+    changes = [
+        _pps(theirs) / _pps(ours) - 1
+        for key, measurements in first.items()
+        for ours, theirs in zip(measurements, second[key], strict=True)
+    ]
+    # Some iterations are limited by the link and barely move, others change by
+    # a visible amount: a report comparison has both to show.
+    assert any(abs(change) < 0.001 for change in changes)
+    assert any(abs(change) > 0.03 for change in changes)
+    assert all(abs(change) < 0.4 for change in changes)
+
+
+def test_series_of_a_perf_run_differ(tmp_path: Path) -> None:
+    _, measurements = _perf_bundle(tmp_path, 1)
+    small_frames = {
+        params["n_rx_cores"]: _pps(leaf_measurements[0])
+        for (name, items), leaf_measurements in measurements.items()
+        for params in [dict(items)]
+        if name == "testpmd_rxonly"
+        and params["packet_size"] == "60"
+        and params["testpmd_arg_burst"] == "32"
+        and params["testpmd_command_flow_ctrl_rx"] == "off"
+    }
+
+    assert small_frames["1"] < small_frames["2"] < small_frames["4"]
+
+
+def test_run_without_a_perf_series_has_no_measurement_rows(tmp_path: Path) -> None:
+    def eight_queues(measurements: dict[tuple, list[dict]]) -> list[list[dict]]:
+        return [
+            leaf_measurements
+            for (name, items), leaf_measurements in measurements.items()
+            if name == "testpmd_dual_port_txonly"
+            and dict(items)["testpmd_arg_txq"] == "8"
+        ]
+
+    _, complete = _perf_bundle(tmp_path, 1)
+    bundle_dir, incomplete = _perf_bundle(tmp_path, 3)
+
+    assert all(eight_queues(complete))
+    assert eight_queues(incomplete)
+    assert not any(eight_queues(incomplete))
+
+    for leaf in _leaves(read_json(bundle_dir / "bublik.json")["iters"][0]):
+        if "measurements" not in leaf:
+            continue
+        log = read_json(bundle_dir / "json" / f"node_id{leaf['test_id']}.json")
+        logged = [
+            row["log_content"][0]["content"]
+            for row in _content(log, "te-log-table")["data"]
+            if row["level"] == "MI"
+        ]
+        assert logged == leaf["measurements"]
