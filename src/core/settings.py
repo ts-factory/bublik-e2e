@@ -68,6 +68,7 @@ class Settings:
     url_override: str | None = None
     email_override: str | None = None
     password_override: str | None = None
+    token_override: str | None = None
     publish_dir_override: Path | None = None
     run_log_schema_override: Path | None = None
     meta_data_schema_override: Path | None = None
@@ -84,6 +85,7 @@ class Settings:
             url_override=getattr(args, "url", None),
             email_override=getattr(args, "email", None),
             password_override=getattr(args, "password", None),
+            token_override=getattr(args, "token", None),
             publish_dir_override=getattr(args, "publish_dir", None),
             run_log_schema_override=getattr(args, "run_log_schema", None),
             meta_data_schema_override=getattr(args, "meta_data_schema", None),
@@ -107,6 +109,12 @@ class Settings:
             or self.get("DJANGO_SUPERUSER_PASSWORD")
             or DEFAULT_PASSWORD
         )
+
+    @property
+    def token(self) -> str | None:
+        """A personal access token (``bpat_...``); the live upload API takes one
+        instead of a login."""
+        return self.token_override or self.get("BUBLIK_TOKEN") or None
 
     # --- paths ---------------------------------------------------------------
 

@@ -26,7 +26,7 @@ MixValueSpec = Union[int, float, str]
 MixSpec = Union[dict[str, MixValueSpec], str]
 
 # One day, either as a list of
-# "[fixture.]conclusion[@mix][+only(pkg/pkg)][+ui]=count" items
+# "[fixture.]conclusion[@mix][+only(pkg/pkg)][+ui|+live]=count" items
 # (preferred — one run group per line) or as a single comma-separated string.
 # An empty list is a planned day with no runs.
 DaySpec = Union[list[str], str]
@@ -203,10 +203,41 @@ class TrackerSpec(BaseModel):
     )
 
 
+class LogsBaseSpec(BaseModel):
+    """An extra LOGS_BASES entry in a project's references config."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(description="Display name of the logs base.")
+    uri: list[str] = Field(
+        min_length=1,
+        description="URIs of the base: http(s):// for a log server, s3:// for S3.",
+    )
+    storage: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            'Where Bublik stores uploads for this base, e.g. {"type": "s3", '
+            '"upload": true}. A base whose storage has "upload": true is where '
+            "importruns/upload/ puts the project's runs."
+        ),
+    )
+
+
 class FixtureSettings(BaseModel):
     """Per-fixture settings applied to the fixture's Bublik project."""
 
     model_config = ConfigDict(extra="forbid")
+
+    logsBases: list[LogsBaseSpec] | None = Field(
+        default=None,
+        description=(
+            "LOGS_BASES entries to configure after the local log server's, in "
+            "order. Omitted or empty, the project has only the log server's "
+            "base, with no storage: uploads to it are refused and its '+live' "
+            "runs end with a source import. With an upload base they end with "
+            "an upload."
+        ),
+    )
 
     trackers: list[TrackerSpec] | None = Field(
         default=None,
@@ -277,10 +308,11 @@ class Plan(BaseModel):
     days: dict[date, DaySpec] = Field(
         description=(
             "Runs per calendar date. Each item is "
-            "'[fixture.]conclusion[@mix][+only(pkg/pkg)][+ui]=count'; a trailing "
-            "+ui marks runs for import through the Playwright UI form instead "
-            "of the API, and +only(pkg/pkg) makes them run only these top-level "
-            "packages of the fixture."
+            "'[fixture.]conclusion[@mix][+only(pkg/pkg)][+ui|+live]=count'; a "
+            "trailing +ui marks runs for import through the Playwright UI form "
+            "instead of the API, a trailing +live generates them with a TE raw "
+            "log for the suite to upload live, and +only(pkg/pkg) makes them run "
+            "only these top-level packages of the fixture."
         ),
     )
 
@@ -314,6 +346,14 @@ class Plan(BaseModel):
             ]
             for fixture, settings in self.fixtures.items()
             if settings.trackers is not None
+        }
+
+    def logs_bases_spec(self) -> dict[str, list[dict[str, Any]]]:
+        """Extra logs bases per fixture, for the fixtures that declare them."""
+        return {
+            fixture: [base.model_dump(exclude_none=True) for base in settings.logsBases]
+            for fixture, settings in self.fixtures.items()
+            if settings.logsBases
         }
 
     def classification_spec(self) -> dict[str, Any] | None:

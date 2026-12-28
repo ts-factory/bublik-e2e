@@ -182,6 +182,7 @@ days:
     - net-drv-ts.nok-warning@warn=1
     - basic.ok+ui=1       # imported through the UI, not the API
     - net-drv-ts.ok+only(basic/rss)=1   # ran only two of the packages
+    - basic.ok+live=1     # fed to the live-log upload API by the suite
 ```
 
 ```bash
@@ -263,6 +264,42 @@ Runs planned with a `+ui` marker (e.g. `--day "2026-04-21:basic.ok+ui=1"`) get
 `importVia: "ui"` in the manifest and are **not** imported by the CLI — the
 Playwright suite imports them through the UI import form, which keeps that form
 itself under test. Pass `--include-ui` to pull them through the API anyway.
+
+Runs planned with a `+live` marker (e.g. `basic.ok+live=1`) get
+`importVia: "live"` and are **never** imported by the CLI, not even with
+`--include-ui`: the Playwright suite feeds them to Bublik's live-log upload API
+(`bublik-e2e live --raw-log`, see [Live logs upload](#live-logs-upload)). Their
+bundle is published without `.done`, and `generate` also writes the files the
+suite feeds, under `<publish-dir>/.live/<id>/`:
+
+| File | What it is |
+|------|------------|
+| `log.raw` | the run as a TE raw log, written from the bundle |
+| `steps.json` | byte offsets in `log.raw` where each node starts, writes its rows and ends |
+| `meta_data.json` | the run's metadata as a TE sends it at the start (`RUNNING`, no finish) |
+| `bundle.tar` | the finished bundle, as the TE uploads it at the end |
+
+The manifest entry gains a `live` block with those absolute paths, the bundle
+dir, the source logs base and `finalPath`: `upload` when the project has a logs
+base that takes uploads, otherwise `source`.
+
+#### Extra logs bases per fixture
+
+`--setup-projects` points every project's `LOGS_BASES` at `{url}/logs/`. A plan
+can add bases after it, per fixture — the live-logs scenarios use one for the
+upload path:
+
+```yaml
+fixtures:
+  basic:
+    logsBases:
+      - name: E2E Uploads
+        uri: ["s3://bublik-e2e-logs/uploads/"]
+        storage: {type: s3, upload: true}
+```
+
+Fixtures that share a project must declare the same list. The manifest's
+`projects` entries carry them as `logsBases`.
 
 Generate and immediately import:
 
@@ -504,6 +541,69 @@ bublik-e2e live basic --dry-run --output live.json
 - Measurements are not streamed (TE sends them as MI artifacts); they show up
   after `--then-import`.
 
+## Live logs upload
+
+Bublik's live logs take a run in progress as the bytes of its TE raw log: the
+uploader starts the run with its metas (`POST /api/v2/importruns/live/`), then
+every few seconds appends what the Logger wrote since, at the offset the
+server holds (`PUT /api/v2/importruns/live/<key>/?offset=N`), and finally hands
+the finished run over as a bundle. `live --transport upload` is that uploader:
+
+```bash
+# Generate a basic run, upload its raw log at 10x, then upload the finished bundle
+BUBLIK_TOKEN=bpat_... bublik-e2e live basic --transport upload --speed 10 \
+  --then-import --final-path upload
+
+# Replay a +live run of the manifest; the files next to log.raw are picked up
+bublik-e2e live --transport upload --raw-log data/logs/logs/e2e/.live/<id>/log.raw
+
+# The same, handed over by a source import of its published bundle dir
+bublik-e2e live --transport upload --raw-log .../.live/<id>/log.raw \
+  --then-import --bundle data/logs/logs/e2e/<id> --publish-dir data/logs/logs/e2e
+
+# A TE that dies after 2 tests, and says so (importruns/live/<key>/abort/)
+bublik-e2e live basic --transport upload --stop-after 2 --abort
+
+# Write the live files of a generated run without contacting Bublik
+bublik-e2e live basic --transport upload --dry-run --output ./live
+```
+
+- The log is paced on its own record timestamps divided by `--speed`. Each
+  cycle (`--batch-interval`, by default the `interval` the server suggests)
+  sends everything written by then, in chunks of at most `--chunk-size` and
+  the server's `chunk_max`. `--gzip` compresses them.
+- Authentication is a personal access token in `BUBLIK_TOKEN` (`--token`
+  takes one too, but leaves it in the shell history and the process list)
+  or, without one, a login with `--email`/`--password`, renewed when its
+  hour-long access cookie runs out. The token is not sent on to another host
+  a request is redirected to.
+- `--stop-after N|N%` stops after that many tests have ended, at the end of
+  the test's last record; `--abort` then tells the server the run will not go
+  on. Without a steps file the tests are found in the log's Tester control
+  messages.
+- Misbehaviour, to test the server's side:
+  - `--split-records`: every chunk ends half way into the next record, as
+    when the uploader reads the file while the Logger writes it;
+  - `--repeat-every N`: every Nth cycle first resends the previous chunk; the
+    server answers 409 with its offset and the upload carries on from there;
+  - `--skip-every N` (N ≥ 2): every Nth cycle sends nothing, so the next one
+    is larger.
+  503 answers and appends that got no answer (a timeout, a reset) are
+  retried next cycle, at most 20 and 5 in a row; 413 and 507 stop the upload.
+- `--then-import` hands the finished run over. `--final-path upload` posts the
+  bundle tar to `POST /api/v2/importruns/upload/` (the project needs a logs
+  base with `storage.upload`); `--final-path source` (the default) writes
+  `.done` into the published bundle dir and source-imports it. Either way the
+  final import finds the live run by its key metas and takes it over. The
+  bundle, and with `--final-path upload` whether the instance has
+  `importruns/upload/` at all, are checked before the replay starts.
+- `--raw-log` uses `meta_data.json`, `steps.json` and `bundle.tar` from the
+  same directory when they exist, which is the layout `generate` writes for
+  `+live` runs; `--meta-data`, `--steps` and `--bundle` override them.
+- `--setup-projects` here sets up only the run's project, with the default
+  references, so it drops a plan's extra logs bases. Set the projects up with
+  `run --plan ... --setup-projects` when the upload path is used.
+
 ## Package layout
 
 `src/`:
@@ -521,6 +621,9 @@ bublik-e2e live basic --dry-run --output live.json
 | `core/classify_api.py` | creating those issues and rules against imported runs |
 | `core/importer.py` | API import path and live progress table |
 | `core/live.py` | TE live-import simulation (`live` command) |
+| `core/raw_log.py` | TE raw log writer and reader, steps file |
+| `core/live_files.py` | the files a `+live` run is fed from (raw log, steps, metadata, bundle tar) |
+| `core/live_upload.py` | live-log upload client and the replay over it (`live --transport upload`) |
 | `core/fixture_api.py` / `core/synthetic_fixture.py` | the public fixture-authoring API |
 | `fixtures/` | bundled `basic` / `dpdk` / `net_drv` providers |
 

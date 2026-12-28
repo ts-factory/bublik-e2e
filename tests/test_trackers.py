@@ -101,13 +101,24 @@ NET = {"id": "NET_BUGS", "name": "NET_BUGS", "uri": "https://net.example.invalid
 
 def test_a_plan_without_trackers_gives_every_project_the_default() -> None:
     assert project_trackers(FIXTURES, {}) == [
-        {"name": "bublik-e2e", "fixtures": ["basic"], "trackers": [E2E_BUGS]},
+        {
+            "name": "bublik-e2e",
+            "fixtures": ["basic"],
+            "trackers": [E2E_BUGS],
+            "logsBases": [],
+        },
         {
             "name": "tsf/dpdk-ethdev",
             "fixtures": ["dpdk-ethdev-ts"],
             "trackers": [E2E_BUGS],
+            "logsBases": [],
         },
-        {"name": "tsf/net-drv", "fixtures": ["net-drv-ts"], "trackers": [E2E_BUGS]},
+        {
+            "name": "tsf/net-drv",
+            "fixtures": ["net-drv-ts"],
+            "trackers": [E2E_BUGS],
+            "logsBases": [],
+        },
     ]
     assert E2E_BUGS == {
         "id": "E2E_BUGS",
@@ -139,7 +150,12 @@ def test_trackers_for_a_known_but_unselected_fixture_are_ignored() -> None:
     selected = {"basic": FIXTURES["basic"]}
 
     assert project_trackers(selected, {"net-drv-ts": [NET], "basic": [NET]}) == [
-        {"name": "bublik-e2e", "fixtures": ["basic"], "trackers": [NET]},
+        {
+            "name": "bublik-e2e",
+            "fixtures": ["basic"],
+            "trackers": [NET],
+            "logsBases": [],
+        },
     ]
     with pytest.raises(CliError, match="fixtures.nope"):
         project_trackers(selected, {"net-drv-ts": [NET], "nope": []})
@@ -154,7 +170,18 @@ def test_fixtures_sharing_a_project_must_agree_on_trackers() -> None:
         "name": "bublik-e2e",
         "fixtures": ["basic", "basic-two"],
         "trackers": [NET],
+        "logsBases": [],
     }
+
+
+def test_fixtures_sharing_a_project_must_agree_on_logs_bases() -> None:
+    fixtures = {**FIXTURES, "basic-two": _fixture("basic-two", "bublik-e2e")}
+    base = {"name": "Uploads", "uri": ["s3://bucket/uploads/"]}
+
+    with pytest.raises(CliError, match="basic, basic-two"):
+        project_trackers(fixtures, {}, {"basic": [base]})
+    projects = project_trackers(fixtures, {}, {"basic": [base], "basic-two": [base]})
+    assert projects[0]["logsBases"] == [base]
 
 
 class FakeBublik:

@@ -435,6 +435,11 @@ class SyntheticFixture(BaseFixture):
 
         package_nodes: list[dict[str, Any]] = []
         for package in run_packages:
+            # TE numbers nodes as they start: a package before its tests. A
+            # live import counts results that way, and the final import must
+            # find each of them under the same number.
+            package_id = counter
+            counter += 1
             children = [
                 make_leaf([self.name, package.name], family, parameters, tin)
                 for family in package.tests
@@ -444,8 +449,6 @@ class SyntheticFixture(BaseFixture):
             start_utc = children[0]["start_ts_utc"]
             end_text = children[-1]["end_ts"]
             end_utc = children[-1]["end_ts_utc"]
-            package_id = counter
-            counter += 1
             package_nodes.append(
                 {
                     "iters": children,
