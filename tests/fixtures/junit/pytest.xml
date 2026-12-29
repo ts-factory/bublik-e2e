@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="2" skipped="1" tests="6" time="0.024" timestamp="2026-10-30T23:07:03.815025+03:00" hostname="host"><testcase classname="bublik.tests.test_a" name="test_top_level" time="0.250" /><testcase classname="bublik.tests.test_a.TestThings" name="test_fails" time="0.100"><failure message="AssertionError: 1 != 2">self = &lt;test_a.TestThings testMethod=test_fails&gt;
+
+    def test_fails(self):
+&gt;       self.assertEqual(1, 2)
+E       AssertionError: 1 != 2
+
+bublik/tests/test_a.py:13: AssertionError</failure><system-out>hello from stdout</system-out></testcase><testcase classname="bublik.tests.test_a.TestThings" name="test_skipped" time="0.000"><skipped type="pytest.skip" message="not today">bublik/tests/test_a.py:15: not today</skipped></testcase><testcase classname="bublik.mcp.tests.test_b" name="test_errors" time="0.000"><error message="failed on setup with &quot;RuntimeError: fixture broke&quot;">@pytest.fixture
+    def broken():
+&gt;       raise RuntimeError("fixture broke")
+E       RuntimeError: fixture broke
+
+bublik/mcp/tests/test_b.py:22: RuntimeError</error></testcase><testcase classname="bublik.mcp.tests.test_b" name="test_param[1]" time="0.000" /><testcase classname="bublik.mcp.tests.test_b" name="test_param[2]" time="0.000"><failure message="assert 2 == 1">n = 2
+
+&gt;       assert n == 1
+E       assert 2 == 1
+
+bublik/mcp/tests/test_b.py:32: AssertionError</failure><system-err>to stderr</system-err></testcase></testsuite></testsuites>

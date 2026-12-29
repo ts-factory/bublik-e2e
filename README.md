@@ -63,6 +63,8 @@ uv run pytest
 | `run` | `generate` then `import` in one shot. | Yes |
 | `plan` | Expand a plan file and print what it would generate. **Writes nothing.** | No |
 | `live` | Stream one fixture run into the instance over TE's live-import API (`init`/`feed`/`finish`), paced in real time. | Yes |
+| `playwright` | Turn a Playwright JSON report into one run's bundle, and with `--import` import it or with `--upload` upload it. | With `--import` or `--upload` |
+| `junit` | Turn JUnit XML reports (Jest, Vitest, `node --test`, pytest) into one run's bundle, and with `--upload` upload it. | With `--upload` |
 
 ### Configuration
 
@@ -504,6 +506,142 @@ bublik-e2e live basic --dry-run --output live.json
 - Measurements are not streamed (TE sends them as MI artifacts); they show up
   after `--then-import`.
 
+## Playwright results as a run
+
+`bublik-e2e playwright` turns a Playwright run, in one browser or several,
+into one Bublik run. It reads the report of Playwright's `json` reporter and
+writes a bundle Bublik can import, and with `--import` imports it:
+
+```bash
+bublik-e2e playwright \
+  --results results.json --attachments-dir test-output \
+  --publish-dir "$DATA/logs/logs/e2e-results" --bundle-id chat-42-chromium \
+  --project bublik-preview --ts-name bublik-ui-e2e \
+  --import --url https://staging.example --email admin@bublik.com --password admin \
+  --setup-project --summary summary.json
+```
+
+- **The run.** The tests of the Playwright projects named after the browsers
+  (`--browser`, comma-separated, else the `JOB_BROWSER` or `E2E_BROWSERS` fact,
+  else every project of the report but the setup ones: those others depend
+  on, else those named `auth`, `setup`, `import` or `teardown`, or whose every
+  test is in a `*.setup.*` file). Each spec file is a package, each
+  `describe` a nested package, and each test a test with the parameter
+  `browser`. A test run in several browsers is one Bublik test with an
+  iteration per browser: its runs sit side by side under its package, in the
+  order the browsers ran, since Bublik groups a test's iterations only from
+  adjacent results of one package (they differ in the `browser` parameter
+  only):
+
+  ```
+  bublik-ui-e2e
+  ├── runs-page
+  │   ├── lists the runs of a day   browser=chromium
+  │   ├── lists the runs of a day   browser=firefox
+  │   ├── lists the runs of a day   browser=webkit
+  │   └── exports the runs as CSV   browser=chromium …
+  └── dashboard …
+  ```
+
+  Spec tags become the
+  test's requirements. A test Playwright counts as unexpected is unexpected in
+  Bublik, with the first line of each error as a verdict; a flaky test passes
+  with the verdict `flaky: passed on retry N`. A test cut off by a stop is
+  `INCOMPLETE` and unexpected, with the verdict `interrupted`. A test that
+  never ran (the suite was stopped, or a project it depends on failed) stays
+  in the plan with no result, so Bublik's progress shows how much of the suite
+  ran; a report where no test ran is refused. Siblings are laid end to end in
+  the order they ran (a test's runs where the first of them ran), since
+  Bublik's timestamp repair shifts overlapping ones by a day. With several
+  browsers the run's timestamps keep each result's duration and order, not
+  the wall clock.
+- **What was tested.** Read from the environment variables bublik-preview
+  gives a Job, under the `--facts-env` prefix (the Job's own by default):
+
+  | Variable | Becomes |
+  |----------|---------|
+  | `PREVIEW_NAME`, `PREVIEW_FQDN` (else `PREVIEW_URL`), `PREVIEW_PAGE_URL` | `CFG` (unless `--cfg`), labels `PREVIEW`, `PREVIEW_URL`, `PREVIEW_PAGE_URL`; tag `preview` |
+  | `PREVIEW_DEPLOYMENT`, `PREVIEW_DEPLOYMENT_URL` | labels `DEPLOYMENT`, `DEPLOYMENT_URL` |
+  | `JOB_BROWSER` (else `E2E_BROWSERS`), a browser or a comma-separated list | for one browser label `BROWSER` and tag `browser`; for several label `BROWSERS` and tag `browsers` (`chromium,firefox,webkit`, in the order they ran); the test parameter `browser` |
+  | `APP` | label `APP`, tag `app` |
+  | `TEST_RUN_URL` (a Job's own: `JOB_RUN_URL`), `TEST_REPORT_URL` (a Job's own: `playwright-report/index.html` under `JOB_ARTIFACTS_URL`) | label `TEST_RUN_URL`; the report linked from the run's root log |
+  | `TEST_STARTED_AT` | the run's start when no result says when it started |
+  | `PREVIEW_SOURCE_<SLOT>_SHA` | `<SLOT>_REV` (revision), one per slot |
+  | `…_BRANCH` (else a `REF` that is a branch) | `<SLOT>_BRANCH` (branch) |
+  | `…_PR_URL`, `…_PR_NUMBER` (else from a `refs/pull/N/head` `REF`) | label `<SLOT>_PR`, tag `<slot>_pr` |
+  | `…_COMMIT_URL` (else the repository's page + `/commit/<sha>`) | label `<SLOT>_COMMIT_URL` |
+  | `…_REPOSITORY_URL` (else `…_REPOSITORY` as a web URL) | label `<SLOT>_REPOSITORY`, the project's `REVISIONS` link |
+
+- **The bundle**, at `<publish-dir>/<bundle-id>/`, replaced if it exists:
+  `meta_data.json`, `bublik.json` (with a plan mirroring the tree: Bublik's
+  importer reads every iteration's `plan_id`), `json/` (a log per node: the
+  attempts, Playwright's steps, the full errors and the attachments' names),
+  `attachments/node_id<N>/` with a failed test's screenshots, videos and
+  traces (the last attempt's under their own names, earlier attempts'
+  prefixed `retry<k>-`; looked up under `--attachments-dir` by their path
+  after `test-output/`), `attachments/node_1_0/` linking the HTML report, and
+  `.done`, written last. Both JSON files are validated against copies of
+  Bublik's schemas shipped with the tool (`--schemas DIR` to use others).
+- **The import.** The bundle is imported from
+  `{url}/logs/<publish-dir name>/<bundle-id>/`, so the publish dir must be one
+  the instance's log server serves there, or from `<bundle-url>/<bundle-id>/`
+  when `--bundle-url` names where the bundle is served: a bublik-preview check
+  Job writes it into the tested preview's own log folder
+  (`$PREVIEW_DIR/data/logs/logs/e2e-results`, served at
+  `$PREVIEW_FQDN/logs/e2e-results/`) and imports it into another Bublik, which
+  fetches it from the preview. A bundle already imported from that URL is not
+  imported again. `--setup-project` creates the project if it is missing, adds
+  the logs base (and the `--bundle-url` base) and each repository's
+  `REVISIONS` link to its `references` without dropping what is there (issue
+  trackers, other bases and links), and writes `per_conf` and `meta` only if
+  the project has none.
+  Without it the project must exist. The run's URL is printed, and
+  `--summary` writes `{"links": [{"title", "url"}]}` with it (the bundle's URL
+  without `--import`), which bublik-preview shows on the run's page.
+  A suite stopped before its end (a cancelled Job) is imported with
+  `--interrupted`, which makes it `INTERRUPTED` rather than `ERROR` or `DONE`.
+- **The upload.** With `--upload` instead of `--import`, the bundle goes to
+  Bublik itself: a plain tar of it is posted to `importruns/upload/`, Bublik
+  keeps it in the project's upload base and imports it from there, and the
+  command waits for the import. The project's `references` need a logs base
+  with `"storage": {"type": "s3", "upload": true}`. `--token` sends a personal
+  access token; without one it logs in with `--email` and `--password`.
+
+## Unit-test results as a run
+
+`bublik-e2e junit` turns JUnit XML reports into one run. Each `--results
+NAME=FILE` becomes a package of the run, named NAME. Under it come the
+directories and file the test lives in, then its `describe` blocks or class,
+then the test:
+
+- **pytest:** the dotted `classname` gives the module and class. A
+  parametrized `test_x[1]` becomes the test `test_x` with the parameter
+  `param=1`.
+- **Jest:** the reporter is `jest-junit`, run with `JEST_JUNIT_ADD_FILE_ATTRIBUTE=true
+  JEST_JUNIT_CLASSNAME="{classname}" JEST_JUNIT_TITLE="{title}"
+  JEST_JUNIT_ANCESTOR_SEPARATOR=" > "`. The test's `file` gives where it
+  lives, and its `classname` gives the describe chain.
+- **Vitest:** the suite named after the file gives where the test lives.
+  `outer > inner > test` gives the chain.
+- **`node --test`:** the nested suites give the chain. Node 24's `file`
+  attribute gives the file; older versions write none.
+
+How results are reported:
+
+- **Verdicts.** A failure's first line is the test's verdict; an `<error>`
+  is prefixed `error:`. A skip's message is its verdict.
+- **Log page.** The failure text, stdout and stderr fill the test's log page.
+- **Run status.** Any failure makes RUN_STATUS ERROR, as in a Playwright run.
+- **Bad reports.** A report that is missing or isn't XML shows up as a
+  failed test `results` in its package.
+
+```bash
+bublik-e2e junit --results jest=jest.xml --results vitest=vitest.xml \
+  --publish-dir /work/unit-results --bundle-id "$PREVIEW_NAME-$PREVIEW_DEPLOYMENT-unit-ui-$CHECK_RUN" \
+  --ts-name bublik-ui-unit --upload --url "$E2E_LIVE_URL" --token "$E2E_LIVE_TOKEN" \
+  --summary "$JOB_ARTIFACTS/summary.json"
+```
+
 ## Package layout
 
 `src/`:
@@ -521,6 +659,10 @@ bublik-e2e live basic --dry-run --output live.json
 | `core/classify_api.py` | creating those issues and rules against imported runs |
 | `core/importer.py` | API import path and live progress table |
 | `core/live.py` | TE live-import simulation (`live` command) |
+| `core/playwright_bundle.py` | Playwright JSON report to bundle (`playwright` command) |
+| `core/junit_bundle.py` | JUnit XML reports to bundle (`junit` command) |
+| `core/bundle_import.py` | importing one published bundle into a project |
+| `core/log_json.py` | the per-node log JSON (`json/`) Bublik's log viewer reads |
 | `core/fixture_api.py` / `core/synthetic_fixture.py` | the public fixture-authoring API |
 | `fixtures/` | bundled `basic` / `dpdk` / `net_drv` providers |
 
